@@ -197,6 +197,44 @@ internal class R_OPERATION_CTRL : Suite
         }
     }
 
+    [HarpTest(Description = "Validates that no Event messages are emitted while in Standby mode, even with HEARTBEAT_EN and ALIVE_EN set.")]
+    public async Task<IResult> StandbySuppressesEvents(VerifyConnection device)
+    {
+        byte? originalOpCtrl = null;
+
+        try
+        {
+            originalOpCtrl = await device.ReadByteAsync(OperationControl.Address);
+            // Standby (OP_MODE=0) with HEARTBEAT_EN (bit 2) and ALIVE_EN (bit 7) set, covering both protocol versions.
+            // Wait for the write reply before listening so events already in flight are not counted.
+            await device.CommandAsync(HarpMessage.FromByte(OperationControl.Address, MessageType.Write, 0x84));
+            var messages = await device.WriteAndCollectAsync(
+                Array.Empty<HarpMessage>(),
+                TimeSpan.FromSeconds(2.0));
+
+            var events = messages
+                .Where(m => m.MessageType == MessageType.Event)
+                .GroupBy(m => m.Address)
+                .OrderBy(g => g.Key)
+                .Select(g => $"address {g.Key}: {g.Count()} event(s)")
+                .ToList();
+
+            return new AssertionResult(
+                events.Count == 0,
+                x => x
+                    ? "StandbySuppressesEvents: no events received within 2s in Standby mode."
+                    : $"StandbySuppressesEvents: events received in Standby mode from {events.Count} register(s): {string.Join("; ", events)}.");
+        }
+        catch (Exception ex)
+        {
+            return new ErrorResult(ex);
+        }
+        finally
+        {
+            await RestoreOperationControlAsync(device, originalOpCtrl);
+        }
+    }
+
     private static async Task RestoreOperationControlAsync(VerifyConnection device, byte? value)
     {
         if (!value.HasValue)
